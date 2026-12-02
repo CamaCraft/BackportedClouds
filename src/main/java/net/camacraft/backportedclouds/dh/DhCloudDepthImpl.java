@@ -46,6 +46,23 @@ final class DhCloudDepthImpl {
     private static TextureTarget backup;
     private static boolean restore;
 
+    /**
+     * The clouds' own target (1.0.10): a framebuffer holding the game's colour texture and a depth texture of ours. The
+     * game's depth is copied into it, the LODs' depth is written over that, and the clouds are drawn into it: their colour
+     * lands in the game's picture, and the game's depth buffer is never touched, so nothing has to be put back after the
+     * clouds. Before, the game's depth was copied out, written over and copied back: two full-screen copies and eight
+     * framebuffer binds a frame, 1.1% of the render thread in a profile of 2026-11-30 (now one copy and four binds).
+     * {@code -Dbackportedclouds.cloudDepthTarget=false} for the way before; a framebuffer the driver calls incomplete
+     * falls back to it for the session.
+     */
+    private static final boolean OWN_TARGET = !"false".equalsIgnoreCase(System.getProperty("backportedclouds.cloudDepthTarget"));
+    private static int cloudFbo;
+    private static int fboColour = -1, fboDepth = -1;
+    private static boolean fboStencil;
+    private static boolean ownTargetFailed;
+    /** The clouds of this frame go into {@link #cloudFbo}: the game's target is bound again after them. */
+    private static boolean intoOwn;
+
     private DhCloudDepthImpl() {}
 
     static void init() {
@@ -78,8 +95,17 @@ final class DhCloudDepthImpl {
         return true;
     }
 
-    /** The framebuffer bound as the clouds are about to be drawn, against the main target's (the harness reads it). */
-    static volatile String lastBinding = "none";
+    /** The framebuffer bound as the clouds were about to be drawn, against the main target's (the harness reads it). */
+    static String lastBinding() {
+        int bound = boundFbo, main = mainFbo, clouds = cloudsFbo;
+        if (bound == Integer.MIN_VALUE) return "none";
+        if (bound == Integer.MAX_VALUE) return "unreadable";
+        return "fbo=" + bound + " main=" + main + " clouds=" + (clouds < 0 ? "none" : clouds)
+                + (bound == main ? " (main)" : clouds >= 0 && bound == clouds ? " (clouds target)" : " (NEITHER)");
+    }
+
+    /** What {@link #noteBinding} read (1.0.10: kept as numbers, the line is made only when the harness asks). */
+    private static volatile int boundFbo = Integer.MIN_VALUE, mainFbo, cloudsFbo = -1;
     private static boolean reboundSaid;
 
     /**
@@ -109,16 +135,17 @@ final class DhCloudDepthImpl {
         try {
             RenderTarget main = Minecraft.getInstance().getMainRenderTarget();
             RenderTarget clouds = Minecraft.getInstance().levelRenderer.getCloudsTarget();
-            int bound = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
-            lastBinding = "fbo=" + bound + " main=" + main.frameBufferId + " clouds=" + (clouds == null ? "none" : clouds.frameBufferId)
-                    + (bound == main.frameBufferId ? " (main)" : clouds != null && bound == clouds.frameBufferId ? " (clouds target)" : " (NEITHER)");
+            mainFbo = main.frameBufferId;
+            cloudsFbo = clouds == null ? -1 : clouds.frameBufferId;
+            boundFbo = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
         } catch (RuntimeException e) {
-            lastBinding = "unreadable: " + e;
+            boundFbo = Integer.MAX_VALUE;
         }
     }
 
     static void beforeClouds(Matrix4f cloudProjection) {
         restore = false;
+        intoOwn = false;
         if (failed) {
             lastPass = "failed";
             return;
@@ -145,15 +172,20 @@ final class DhCloudDepthImpl {
             RenderTarget main = Minecraft.getInstance().getMainRenderTarget();
             // The main target is saved and put back; Fabulous graphics draw the clouds into a target of their own
             // (cleared each frame), which keeps the LOD depth harmlessly.
-            restore = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING) == main.frameBufferId;
-            if (restore) {
+            boolean mainBound = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING) == main.frameBufferId;
+            if (mainBound) {
                 if (backup == null || backup.width != main.width || backup.height != main.height) {
                     if (backup != null) backup.destroyBuffers();
                     backup = new TextureTarget(main.width, main.height, true, Minecraft.ON_OSX);
                 }
                 if (main.isStencilEnabled() && !backup.isStencilEnabled()) backup.enableStencil();
-                backup.copyDepthFrom(main);
-                main.bindWrite(true);
+                if (OWN_TARGET && !ownTargetFailed && bindOwnTarget(main)) {
+                    intoOwn = true;
+                } else {
+                    restore = true;
+                    backup.copyDepthFrom(main);
+                    main.bindWrite(true);
+                }
             }
             draw(depthTexture, cloudProjection, main.width, main.height);
             int error = GL11.glGetError();
@@ -171,11 +203,55 @@ final class DhCloudDepthImpl {
 
     static void afterClouds() {
         dhRendered = false;
+        if (intoOwn) {
+            intoOwn = false;
+            Minecraft.getInstance().getMainRenderTarget().bindWrite(true);
+            return;
+        }
         if (!restore) return;
         restore = false;
         RenderTarget main = Minecraft.getInstance().getMainRenderTarget();
         main.copyDepthFrom(backup);
         main.bindWrite(true);
+    }
+
+    /**
+     * The game's depth copied into {@link #cloudFbo}, which is left bound (read and draw) with the game's colour texture and
+     * {@link #backup}'s depth texture attached; false (the game's target bound again) when it can't be. The attachments are
+     * set again every frame by name: a target the game made again (a resize) may reuse its texture names, and a name
+     * attached once would keep the deleted texture.
+     */
+    private static boolean bindOwnTarget(RenderTarget main) {
+        int colour = main.getColorTextureId(), depth = backup.getDepthTextureId();
+        boolean stencil = backup.isStencilEnabled();
+        if (colour <= 0 || depth <= 0) return false;
+        if (cloudFbo == 0) cloudFbo = GlStateManager.glGenFramebuffers();
+        GlStateManager._glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, main.frameBufferId);
+        GlStateManager._glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, cloudFbo);
+        boolean changed = colour != fboColour || depth != fboDepth || stencil != fboStencil;
+        if (changed && fboDepth > 0) {
+            // the other attachment point of a depth texture that gained or lost its stencil
+            GlStateManager._glFramebufferTexture2D(GL30.GL_DRAW_FRAMEBUFFER, GL30.GL_DEPTH_ATTACHMENT, GL11.GL_TEXTURE_2D, 0, 0);
+            GlStateManager._glFramebufferTexture2D(GL30.GL_DRAW_FRAMEBUFFER, GL30.GL_DEPTH_STENCIL_ATTACHMENT, GL11.GL_TEXTURE_2D, 0, 0);
+        }
+        GlStateManager._glFramebufferTexture2D(GL30.GL_DRAW_FRAMEBUFFER, GL30.GL_COLOR_ATTACHMENT0, GL11.GL_TEXTURE_2D, colour, 0);
+        GlStateManager._glFramebufferTexture2D(GL30.GL_DRAW_FRAMEBUFFER, stencil ? GL30.GL_DEPTH_STENCIL_ATTACHMENT : GL30.GL_DEPTH_ATTACHMENT,
+                GL11.GL_TEXTURE_2D, depth, 0);
+        if (changed) {
+            int status = GL30.glCheckFramebufferStatus(GL30.GL_DRAW_FRAMEBUFFER);
+            if (status != GL30.GL_FRAMEBUFFER_COMPLETE) {
+                ownTargetFailed = true;
+                LOGGER.warn("Backported Clouds: the clouds' own target is incomplete ({}); the game's depth is copied out and back as before", status);
+                main.bindWrite(true);
+                return false;
+            }
+            fboColour = colour;
+            fboDepth = depth;
+            fboStencil = stencil;
+        }
+        GlStateManager._glBlitFrameBuffer(0, 0, main.width, main.height, 0, 0, main.width, main.height, GL11.GL_DEPTH_BUFFER_BIT, GL11.GL_NEAREST);
+        GlStateManager._glBindFramebuffer(GL30.GL_FRAMEBUFFER, cloudFbo);
+        return true;
     }
 
     private static void draw(int depthTexture, Matrix4f cloudProjection, int width, int height) {
@@ -189,8 +265,9 @@ final class DhCloudDepthImpl {
             GL20.glUniformMatrix4fv(uProjection, false, cloudProjection.get(buffer));
         }
         GL20.glUniform2f(uScreen, width, height);
-        String direction = enumName("getDepthDirection");
-        String range = enumName("getDepthRange");
+        refreshDepthConvention();
+        String direction = depthDirection;
+        String range = depthRange;
         GL20.glUniform1f(uEmpty, "REVERSE_Z".equals(direction) ? 0.0f : 1.0f);
         GL20.glUniform1i(uZeroToOne, "ZERO_TO_POS_ONE".equals(range) ? 1 : 0);
 
@@ -210,6 +287,20 @@ final class DhCloudDepthImpl {
         ShaderInstance any = GameRenderer.getPositionShader();
         if (any != null) any.clear();
         else GlStateManager._glUseProgram(0);
+    }
+
+    private static String depthDirection = "", depthRange = "";
+    private static long depthConventionRead;
+    private static boolean depthConventionKnown;
+
+    /** DH's depth direction and range, read once a second (1.0.10: two reflective lookups every frame before). */
+    private static void refreshDepthConvention() {
+        long now = System.nanoTime();
+        if (depthConventionKnown && now - depthConventionRead < 1_000_000_000L) return;
+        depthConventionKnown = true;
+        depthConventionRead = now;
+        depthDirection = enumName("getDepthDirection");
+        depthRange = enumName("getDepthRange");
     }
 
     /** DH 3.3+'s depth direction or range (absent before: forward Z, -1..1), by name. */

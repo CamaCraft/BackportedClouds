@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.10
+
+- Clouds behind Distant Horizons' LODs cost less. To hide the clouds behind nearer LOD terrain the game's depth was copied out, the LODs' depth written into it for the clouds and the copy put back after them: two full-screen copies and eight framebuffer binds every frame, 1.1% of the render thread in a profile of 2026-11-30. The clouds are now drawn into a target of their own that holds the game's colour picture and a copy of its depth, with the LODs' depth written over the copy, so the game's own depth is never changed and nothing is put back: one copy and four binds. `-Dbackportedclouds.cloudDepthTarget=false` goes back to the copy out and back; a target the graphics driver refuses falls back to it by itself. Also no longer done every frame: the harness's line about which target was bound (now made only when it is read) and the look-up of Distant Horizons' depth convention (once a second).
+
 ## 1.0.9
 
 - With VS Genesis, the clouds on a planet seen from another world's sky are no longer black where the planet's night side faces you by day. Genesis lays the sky's colour over a planet's unlit side when it is seen from a world's sky (a planet near the sun shows its night side, as a new moon does), so that side looks sky-blue in a day sky; the clouds wrapped round it were lit by the planet's sun alone and came out nearly black over it. They now take the same share of the sky's colour as the ground under them: a night side by day shows the clouds as faint as the ground, the day side keeps its white clouds, and at night the sky's colour is dark and so are they. In space and on the planet below Genesis lays no sky colour, and nothing changes there.

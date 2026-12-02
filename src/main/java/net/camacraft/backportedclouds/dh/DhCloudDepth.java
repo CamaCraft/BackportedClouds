@@ -50,7 +50,7 @@ public final class DhCloudDepth {
 
     /** For the pack harness: the framebuffer bound as the last cloud pass began, against the main target's. */
     public static String lastBinding() {
-        return loaded() ? DhCloudDepthImpl.lastBinding : "no-dh";
+        return loaded() ? DhCloudDepthImpl.lastBinding() : "no-dh";
     }
 
     /** {@code renderLevel}, just after the clouds. */
