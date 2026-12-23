@@ -101,6 +101,8 @@ public final class PlanetCloudShell {
         try {
             if (planetAlpha <= 0.004F || halfExtent <= 0.0 || !(rotation instanceof Quaterniondc turn)) return;
             if (!Config.CLIENT.planetClouds.get() || OculusCompat.shaderPackInUse()) return;
+            // the planet as the ground (1.0.11): the world's own clouds are its clouds
+            if (PlanetBelow.groundNow()) return;
             Minecraft mc = Minecraft.getInstance();
             if (mc.level == null || mc.options.getCloudsType() == CloudStatus.OFF || Float.isNaN(mc.level.effects().getCloudHeight())) return;
             if (!PlanetBelow.bodyIsOverworldKind(id)) return;

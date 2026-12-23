@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.0.11
+
+- With VS Genesis and Space Events 0.1.11, the world's clouds are the planet's clouds at every height. Space Events now
+  draws the planet below the camera as the ground itself, at the world's own size, so the separate cloud layer this mod
+  drew on Genesis' small planet, and the handover to it on the way up, are gone in that mode: flying up, the same clouds
+  stay where they are and get smaller with everything else. By the planet's weight (nothing up to the build height, all
+  of it from Genesis' entry height) they end at the planet's square edge, as the edge is seen through them, and stop
+  thinning with their distance from the camera, so from high up the whole planet's clouds are seen
+  (`PlanetBelow.ground`, called by Space Events; the cloud shaders' `PlanetGround`). `PlanetBelow.current()` has a sixth
+  value, the weight, for other mods' copies of the cloud shaders (Camafy 0.1.166).
+- The clouds on a planet seen from space are the size of the world's clouds. A face of an Earth-like planet gets 256
+  square cells laid flat on it (64 stretched round the whole planet before), one for each texel of the cloud texture:
+  what is seen on arriving in space is what was under the ship. On the face a world lies on they are lined up with the
+  world's clouds where the camera last was, and drift on as those do. From afar the cells blend into a haze (the
+  texture has mipmaps). A bake reads a table cell by cell, under a millisecond.
+- "Cloud texels across a VS Genesis planet face" and "Clouds on the VS Genesis planet" only matter with Space Events'
+  `planetBelowIsTheGround` off.
+
 ## 1.0.10
 
 - Clouds behind Distant Horizons' LODs cost less. To hide the clouds behind nearer LOD terrain the game's depth was copied out, the LODs' depth written into it for the clouds and the copy put back after them: two full-screen copies and eight framebuffer binds every frame, 1.1% of the render thread in a profile of 2026-11-30. The clouds are now drawn into a target of their own that holds the game's colour picture and a copy of its depth, with the LODs' depth written over the copy, so the game's own depth is never changed and nothing is put back: one copy and four binds. `-Dbackportedclouds.cloudDepthTarget=false` goes back to the copy out and back; a target the graphics driver refuses falls back to it by itself. Also no longer done every frame: the harness's line about which target was bound (now made only when it is read) and the look-up of Distant Horizons' depth convention (once a second).

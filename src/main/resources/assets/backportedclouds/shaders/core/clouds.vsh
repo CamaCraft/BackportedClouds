@@ -10,9 +10,11 @@ in vec3 Normal;
 
 uniform mat4 ModelViewMat;
 uniform mat4 ProjMat;
+uniform mat3 IViewRotMat;
 
 out vec2 texCoord0;
 out float vertexDistance;
+out vec3 cloudRel;
 out vec4 vertexColor;
 out vec4 normal;
 
@@ -22,6 +24,7 @@ void main() {
 
     texCoord0 = UV0;
     vertexDistance = length(viewPos.xyz);
+    cloudRel = IViewRotMat * viewPos.xyz;
     vertexColor = Color;
     normal = ProjMat * ModelViewMat * vec4(Normal, 0.0);
 }

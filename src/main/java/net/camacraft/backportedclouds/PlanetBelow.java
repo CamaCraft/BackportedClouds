@@ -37,7 +37,10 @@ public final class PlanetBelow {
     private static final String ON_CELESTIAL = "shipwrights.genesis.space.VantagePoint$OnCelestial";
     private static final Map<Class<?>, Method> CELESTIAL_OF = new ConcurrentHashMap<>();
     private static final Map<Class<?>, Method> SIZE_OF = new ConcurrentHashMap<>();
-    private static final float[] NONE = new float[5];
+    private static final float[] NONE = new float[6];
+    /** The frame Space Events drew the planet below as the ground in ({@link #ground}). */
+    private static long groundFrame;
+    private static float groundY, groundHalf, groundWeight;
     private static long frame = 1, recordedFrame;
     private static boolean inBelowInvoke, failed, said;
     /** The body Genesis' planet renderer is on now, below the camera or not. */
@@ -166,6 +169,39 @@ public final class PlanetBelow {
         }
     }
 
+    /**
+     * The planet below is the ground itself this frame (Space Events 0.1.11, by name): its face at sea level, centred under
+     * the camera, {@code half} blocks to each edge, its centre {@code centreY} from the camera. The world's clouds are then
+     * the planet's clouds: the same clouds at every height, never handed over to another layer. They end at the planet's
+     * edge by {@code weight} (0 up to the build height, 1 from Genesis' entry height on), and by the same weight they stop
+     * thinning with their distance from the camera: from above the whole planet's clouds are seen. Since 1.0.11.
+     */
+    public static void ground(float centreY, float half, float weight) {
+        groundY = centreY;
+        groundHalf = half;
+        groundWeight = Mth.clamp(weight, 0f, 1f);
+        groundFrame = frame;
+        // the clouds on this planet seen from space afterwards are these clouds: lined up with the world's here
+        try {
+            Minecraft mc = Minecraft.getInstance();
+            if (mc.level != null && weight > 0f) {
+                net.minecraft.world.phys.Vec3 cam = mc.gameRenderer.getMainCamera().getPosition();
+                float partial = mc.getFrameTime();
+                double driftTicks = BackportedClouds.sodiumCloudsActive()
+                        ? ((net.camacraft.backportedclouds.mixins.LevelRendererTicksAccessor) mc.levelRenderer).backported$ticks()
+                        : (double) mc.level.getGameTime();
+                PlanetCloudWrap.anchor(mc.level.dimension().location(), cam.x, cam.z, (driftTicks + partial) * 0.03, mc.level.getGameTime() + (double) partial);
+            }
+        } catch (RuntimeException e) {
+            // the clouds on the planet keep the place they had
+        }
+    }
+
+    /** Whether this frame's planet below is the ground (no cloud layer of its own is drawn on it then). */
+    public static boolean groundNow() {
+        return groundFrame == frame;
+    }
+
     /** The planet's fade-in at which the world's clouds have half handed over to the planet's own (see {@link #handover}). */
     public static final float HANDOVER_MIDDLE = 0.5f;
     /** Half the width of the handover, in the planet's fade-in. */
@@ -182,14 +218,20 @@ public final class PlanetBelow {
     }
 
     /**
-     * This frame's planet below for the cloud shaders: {x, y, z} its centre from the camera in world axes, the half extent
-     * and how far the world's clouds have handed over to the planet's ({@link #handover}, 0 to 1); all 0 when there is none,
-     * with the option off or under a shader pack. Camafy's storm-cloud copies read the last value as the clouds' fade.
+     * This frame's planet below for the cloud shaders: {x, y, z} its centre from the camera in world axes, the half extent,
+     * how far the world's clouds have handed over to the planet's ({@link #handover}, 0 to 1) and, with the planet as the
+     * ground ({@link #ground}), the weight its edge ends the clouds by (the handover is 0 then); all 0 when there is none,
+     * with the option off or under a shader pack. Camafy's storm-cloud copies read the last two.
      */
     public static float[] current() {
+        if (groundFrame == frame) {
+            if (groundWeight <= 0f || groundHalf <= 0f) return NONE;
+            if (!Config.CLIENT.cloudsOnGenesisPlanet.get() || OculusCompat.shaderPackInUse()) return NONE;
+            return new float[]{0f, groundY, 0f, groundHalf, 0f, groundWeight};
+        }
         if (recordedFrame != frame || alpha <= 0f || half <= 0f) return NONE;
         if (!Config.CLIENT.cloudsOnGenesisPlanet.get() || OculusCompat.shaderPackInUse()) return NONE;
-        return new float[]{cx, cy, cz, half, handover(alpha)};
+        return new float[]{cx, cy, cz, half, handover(alpha), 0f};
     }
 
     /** The planet's own fade-in this frame (Genesis' alpha), 0 without a planet below (the harness reads it). */
@@ -200,6 +242,7 @@ public final class PlanetBelow {
     /** The planet below as the cloud shaders see it (the harness reads it). */
     public static String describe() {
         float[] p = current();
+        if (groundFrame == frame) return String.format(Locale.ROOT, "ground: centre y %.1f half %.1f weight %.2f", groundY, groundHalf, p[5]);
         return p[4] <= 0f && planetAlpha() <= 0f ? "none" : String.format(Locale.ROOT, "centre %.1f %.1f %.1f half %.1f planet %.2f handover %.2f",
                 p[0], p[1], p[2], p[3], planetAlpha(), p[4]);
     }
@@ -209,5 +252,8 @@ public final class PlanetBelow {
         float[] p = current();
         shader.safeGetUniform("PlanetBelow").set(p[0], p[1], p[2], p[3]);
         shader.safeGetUniform("PlanetBelowAlpha").set(p[4]);
+        shader.safeGetUniform("PlanetGround").set(p[5]);
+        // the clouds' places in the world's axes, for the planet's edge (the cloud renderers set no IViewRotMat of their own)
+        shader.safeGetUniform("IViewRotMat").set(com.mojang.blaze3d.systems.RenderSystem.getInverseViewRotationMatrix());
     }
 }

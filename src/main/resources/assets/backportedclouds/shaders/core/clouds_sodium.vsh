@@ -9,13 +9,16 @@ in vec4 Color;
 
 uniform mat4 ModelViewMat;
 uniform mat4 ProjMat;
+uniform mat3 IViewRotMat;
 
 out float vertexDistance;
+out vec3 cloudRel;
 out vec4 vertexColor;
 
 void main() {
     vec4 viewPos = ModelViewMat * vec4(Position, 1.0);
     gl_Position = ProjMat * viewPos;
     vertexDistance = length(viewPos.xyz);
+    cloudRel = IViewRotMat * viewPos.xyz;
     vertexColor = Color;
 }
