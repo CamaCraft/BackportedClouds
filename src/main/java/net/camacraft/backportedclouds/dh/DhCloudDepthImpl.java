@@ -42,7 +42,7 @@ final class DhCloudDepthImpl {
 
     private static boolean failed;
     private static int program, vao;
-    private static int uDepth, uInverse, uProjection, uScreen, uEmpty, uZeroToOne;
+    private static int uDepth, uInverse, uProjection, uScreen, uEmpty, uZeroToOne, uTurn, uPlanet, uGround;
     private static TextureTarget backup;
     private static boolean restore;
 
@@ -263,8 +263,13 @@ final class DhCloudDepthImpl {
             FloatBuffer buffer = stack.mallocFloat(16);
             GL20.glUniformMatrix4fv(uInverse, false, DH_INVERSE_PROJECTION.get(buffer));
             GL20.glUniformMatrix4fv(uProjection, false, cloudProjection.get(buffer));
+            FloatBuffer turn = stack.mallocFloat(9);
+            GL20.glUniformMatrix3fv(uTurn, false, RenderSystem.getInverseViewRotationMatrix().get(turn));
         }
         GL20.glUniform2f(uScreen, width, height);
+        float[] planet = net.camacraft.backportedclouds.PlanetBelow.current();
+        GL20.glUniform4f(uPlanet, planet[0], planet[1], planet[2], planet[3]);
+        GL20.glUniform1f(uGround, planet[5]);
         refreshDepthConvention();
         String direction = depthDirection;
         String range = depthRange;
@@ -330,13 +335,28 @@ final class DhCloudDepthImpl {
             uniform vec2 ScreenSize;
             uniform float DhEmptyDepth;           // what DH's depth holds where it drew nothing (1, or 0 with reverse Z)
             uniform int DhZeroToOne;              // DH's depth range is 0..1 rather than -1..1
+            uniform mat3 InverseViewTurn;         // view space to the world's axes
+            uniform vec4 PlanetBelow;             // VS Genesis' planet drawn as the ground: its centre from the camera, its half width
+            uniform float PlanetGround;           // by how much the land past its edge is gone (0 near the ground, 1 high up)
             out vec4 fragColor;
             void main() {
                 vec2 uv = gl_FragCoord.xy / ScreenSize;
                 float d = texture(DhDepth, uv).r;
                 if (d == DhEmptyDepth) discard;
                 vec4 view = DhInverseProjection * vec4(uv * 2.0 - 1.0, DhZeroToOne != 0 ? d : d * 2.0 - 1.0, 1.0);
-                vec4 clip = CloudProjection * vec4(view.xyz / view.w, 1.0);
+                vec3 at = view.xyz / view.w;
+                if (PlanetGround > 0.0) {
+                    // the land past the planet's edge fades with the height (Space Events): it hides less and less of the
+                    // clouds that bend down round the planet there, as if it lay further and further back
+                    vec3 rel = InverseViewTurn * at;
+                    float face = PlanetBelow.y + PlanetBelow.w;
+                    vec2 hit = rel.y < -0.001 ? rel.xz * (face / rel.y) - PlanetBelow.xz : vec2(1.0e9);
+                    if (max(abs(hit.x), abs(hit.y)) > PlanetBelow.w * 0.98) {
+                        if (PlanetGround > 0.98) discard;
+                        at /= 1.0 - PlanetGround;
+                    }
+                }
+                vec4 clip = CloudProjection * vec4(at, 1.0);
                 float depth = clip.z / clip.w * 0.5 + 0.5;
                 if (depth <= 0.0) discard;
                 // an LOD past the far plane still hides the clouds that are past it
@@ -366,6 +386,9 @@ final class DhCloudDepthImpl {
         uScreen = GL20.glGetUniformLocation(program, "ScreenSize");
         uEmpty = GL20.glGetUniformLocation(program, "DhEmptyDepth");
         uZeroToOne = GL20.glGetUniformLocation(program, "DhZeroToOne");
+        uTurn = GL20.glGetUniformLocation(program, "InverseViewTurn");
+        uPlanet = GL20.glGetUniformLocation(program, "PlanetBelow");
+        uGround = GL20.glGetUniformLocation(program, "PlanetGround");
         vao = GL30.glGenVertexArrays();
     }
 

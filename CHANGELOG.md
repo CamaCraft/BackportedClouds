@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.12
+
+- With VS Genesis' planet below drawn as the ground (Space Events 0.1.11 on), the clouds past the planet's edge bend down
+  round the planet instead of fading out over it. The bend is wide near the build height and tightens with the climb, to
+  a rim about 300 blocks across from Genesis' entry height on. Each side folds along its own straight edge, and two sides
+  meet in a sharp corner over the planet's own. The clouds thin over the last of the bend, and none is
+  drawn behind the planet. Done in the cloud shaders (`planet_wrap` in the vertex shader, `planet_rim` in the fragment
+  shader), so the cloud meshes are as they were. Distant Horizons' land past the edge, which fades with the same height,
+  hides less and less of the clouds that bend down there.
+
 ## 1.0.11
 
 - With VS Genesis and Space Events 0.1.11, the world's clouds are the planet's clouds at every height. Space Events now
